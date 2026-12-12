@@ -36,7 +36,7 @@ struct ProjectTokenBreakdownView: View {
         if !entries.isEmpty {
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { index, entry in
-                    ProjectTokenRow(entry: entry, color: color(for: entry.percentage))
+                    ProjectTokenRow(entry: entry, barColor: barColor)
                         .opacity(revealed ? 1 : 0)
                         .animation(rowAnimation(index: index), value: revealed)
                 }
@@ -68,7 +68,8 @@ struct ProjectTokenBreakdownView: View {
                 if !expanded {
                     Text("\(Int(hiddenShare.rounded()))%")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
             }
@@ -97,26 +98,23 @@ struct ProjectTokenBreakdownView: View {
             : .easeOut(duration: 0.1)
     }
 
-    private func color(for percentage: Double) -> Color {
-        switch theme {
-        case .default:
-            return percentage >= 50 ? ColorTheme.brandDark : percentage >= 25 ? ColorTheme.brand : ColorTheme.brandLight
-        case .classic:
-            return percentage >= 50 ? .orange : percentage >= 25 ? .yellow : .green
-        }
+    /// One fill for every row. A project's share is not a warning level, and
+    /// grading it by size put nearly every row in the palest tint, which
+    /// barely shows on the light panel. The bar's length already shows the size.
+    private var barColor: Color {
+        UsageLevel.low.color(for: theme)
     }
 }
 
 private struct ProjectTokenRow: View {
     let entry: ProjectTokenUsage
-    let color: Color
+    let barColor: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("/\(entry.name.lowercased())")
                     .font(.caption2)
-                    .fontWeight(.light)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .foregroundStyle(.secondary)
@@ -126,11 +124,11 @@ private struct ProjectTokenRow: View {
                 Text("\(Int(entry.percentage.rounded()))%")
                     .font(.caption2)
                     .fontWeight(.medium)
-                    .foregroundStyle(color)
+                    .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
 
-            ProgressBarView(value: entry.percentage / 100.0, color: color, height: 3)
+            ProgressBarView(value: entry.percentage / 100.0, color: barColor, height: 3)
         }
         .help("\(entry.path): \(formattedTokens(entry.tokens)) tokens")
     }
