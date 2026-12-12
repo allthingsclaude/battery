@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Compact per-project token share for a usage window.
+/// Compact per-project usage share for a usage window, weighted by what each
+/// model costs (see `StatsCacheService.scanProjectTokenUsage`).
 ///
 /// Shows the top five projects, then a "See more" row that reveals the next
 /// five and the "Other projects" roll-up of everything past them. Collapsed,

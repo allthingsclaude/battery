@@ -22,6 +22,7 @@ class StatsCacheService: ObservableObject {
     private static let outputTokensData = Data(#""output_tokens":"#.utf8)
     private static let cacheCreationTokensData = Data(#""cache_creation_input_tokens":"#.utf8)
     private static let cacheReadTokensData = Data(#""cache_read_input_tokens":"#.utf8)
+    private static let cacheWrite1hTokensData = Data(#""ephemeral_1h_input_tokens":"#.utf8)
 
     /// The Claude Code configuration directory this instance reads.
     let configDir: String
@@ -57,6 +58,26 @@ class StatsCacheService: ObservableObject {
         let name: String
         let path: String
         var tokens: Int
+        /// API-price equivalent in USD: what the project's share is measured in.
+        var cost: Double
+    }
+
+    /// State one project-usage scan carries from line to line.
+    private struct ProjectUsageScan {
+        var totals: [String: ProjectTokenAccumulator] = [:]
+        /// Claude Code writes a response once per content block, each line
+        /// repeating the response's full usage, and a resumed or forked session
+        /// copies earlier responses into its new transcript. Each id counts once.
+        var countedMessageIDs: Set<String> = []
+        var pricingByModel: [String: ModelPricing] = [:]
+
+        mutating func pricing(forModel model: String?) -> ModelPricing {
+            guard let model else { return ModelPricing.fallback }
+            if let cached = pricingByModel[model] { return cached }
+            let pricing = ModelPricing.forModel(model)
+            pricingByModel[model] = pricing
+            return pricing
+        }
     }
 
     init(configDir: String = ClaudeConfigDir.defaultDir) {
@@ -292,7 +313,12 @@ class StatsCacheService: ObservableObject {
 
     // MARK: - Project Token Usage
 
-    /// Per-project token share for a window, largest first.
+    /// Per-project share of a window's usage, largest first.
+    ///
+    /// Shares are weighted by what each response would cost at API prices (see
+    /// `ModelPricing`), so a project worked on with Fable outweighs one that
+    /// spent the same tokens on Opus, and cache reads count for what they cost
+    /// rather than swamping everything else.
     ///
     /// At most `limit` rows: when there are more projects than that, the last
     /// row is "Other projects", rolling up the rest. The default is the ten
@@ -304,14 +330,18 @@ class StatsCacheService: ObservableObject {
         let fm = FileManager.default
         guard let projectDirs = try? fm.contentsOfDirectory(atPath: projectsPath) else { return [] }
 
-        var totals: [String: ProjectTokenAccumulator] = [:]
+        var scan = ProjectUsageScan()
 
         for dir in projectDirs {
             if Task.isCancelled { return [] }
             let dirPath = (projectsPath as NSString).appendingPathComponent(dir)
-            guard let files = try? fm.contentsOfDirectory(atPath: dirPath) else { continue }
+            // Recursive: subagents write their own transcripts in folders under
+            // the session's (`<session>/subagents/agent-….jsonl`), and their
+            // tokens are drawn from the same limits.
+            guard let files = fm.enumerator(atPath: dirPath) else { continue }
 
-            for file in files where file.hasSuffix(".jsonl") {
+            while let file = files.nextObject() as? String {
+                guard file.hasSuffix(".jsonl") else { continue }
                 if Task.isCancelled { return [] }
                 let fullPath = (dirPath as NSString).appendingPathComponent(file)
                 guard let attrs = try? fm.attributesOfItem(atPath: fullPath),
@@ -323,21 +353,21 @@ class StatsCacheService: ObservableObject {
                     projectDirectoryName: dir,
                     startDate: startDate,
                     endDate: endDate,
-                    into: &totals
+                    into: &scan
                 )
             }
         }
 
-        let projects = Self.foldIntoProjects(totals) { self.displayName(forPath: $0) }
-        let totalTokens = projects.reduce(0) { $0 + $1.tokens }
-        guard totalTokens > 0 else { return [] }
+        let projects = Self.foldIntoProjects(scan.totals) { self.displayName(forPath: $0) }
+        let totalCost = projects.reduce(0) { $0 + $1.cost }
+        guard totalCost > 0 else { return [] }
 
         let sortedTotals = projects
             .sorted { lhs, rhs in
-                if lhs.tokens == rhs.tokens {
+                if lhs.cost == rhs.cost {
                     return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
                 }
-                return lhs.tokens > rhs.tokens
+                return lhs.cost > rhs.cost
             }
 
         guard sortedTotals.count > limit, limit > 1 else {
@@ -347,7 +377,7 @@ class StatsCacheService: ObservableObject {
                     name: $0.name,
                     path: $0.path,
                     tokens: $0.tokens,
-                    percentage: Double($0.tokens) / Double(totalTokens) * 100.0
+                    percentage: $0.cost / totalCost * 100.0
                 )
             }
         }
@@ -359,16 +389,16 @@ class StatsCacheService: ObservableObject {
                 name: $0.name,
                 path: $0.path,
                 tokens: $0.tokens,
-                percentage: Double($0.tokens) / Double(totalTokens) * 100.0
+                percentage: $0.cost / totalCost * 100.0
             )
         }
-        let otherTokens = sortedTotals.dropFirst(visibleCount).reduce(0) { $0 + $1.tokens }
+        let rest = sortedTotals.dropFirst(visibleCount)
         let other = ProjectTokenUsage(
             id: ProjectTokenUsage.otherProjectsID,
             name: "Other projects",
             path: "Other projects",
-            tokens: otherTokens,
-            percentage: Double(otherTokens) / Double(totalTokens) * 100.0
+            tokens: rest.reduce(0) { $0 + $1.tokens },
+            percentage: rest.reduce(0) { $0 + $1.cost } / totalCost * 100.0
         )
         return visible + [other]
     }
@@ -836,7 +866,7 @@ class StatsCacheService: ObservableObject {
         projectDirectoryName: String,
         startDate: Date,
         endDate: Date,
-        into totals: inout [String: ProjectTokenAccumulator]
+        into scan: inout ProjectUsageScan
     ) {
         guard let file = fopen(path, "r") else { return }
         defer { fclose(file) }
@@ -871,7 +901,7 @@ class StatsCacheService: ObservableObject {
                 startTimestamp: startTimestamp,
                 endTimestamp: endTimestamp,
                 timestampParser: parser,
-                into: &totals
+                into: &scan
             )
         }
     }
@@ -884,10 +914,10 @@ class StatsCacheService: ObservableObject {
         startTimestamp: String,
         endTimestamp: String,
         timestampParser: TimestampParser,
-        into totals: inout [String: ProjectTokenAccumulator]
+        into scan: inout ProjectUsageScan
     ) {
         guard lineData.range(of: Self.assistantTypeData) != nil,
-              lineData.range(of: Self.usageData) != nil else { return }
+              let usageRange = lineData.range(of: Self.usageData) else { return }
         guard let timestamp = extractJSONStringValue("timestamp", from: lineData),
               timestampIsInRange(
                 timestamp,
@@ -896,14 +926,27 @@ class StatsCacheService: ObservableObject {
                 startTimestamp: startTimestamp,
                 endTimestamp: endTimestamp,
                 parser: timestampParser
-              ),
-              let tokenCount = tokenCount(from: lineData),
-              tokenCount > 0 else { return }
+              ) else { return }
+
+        // `usage` follows the message content, which can hold tool input of
+        // any shape, so its fields are looked for only from there on.
+        let usage = tokenUsage(from: lineData[usageRange.lowerBound...])
+        guard usage.totalTokens > 0 else { return }
+
+        // `message.model` and `message.id` are the first of their keys on the
+        // line: the message object opens with them, ahead of its content.
+        if let messageID = extractJSONStringValue("id", from: lineData),
+           !scan.countedMessageIDs.insert(messageID).inserted {
+            return
+        }
+        let pricing = scan.pricing(forModel: extractJSONStringValue("model", from: lineData))
 
         let project = projectIdentity(cwd: extractJSONStringValue("cwd", from: lineData), projectDirectoryName: projectDirectoryName)
-        var entry = totals[project.path] ?? ProjectTokenAccumulator(name: project.name, path: project.path, tokens: 0)
-        entry.tokens += tokenCount
-        totals[project.path] = entry
+        var entry = scan.totals[project.path]
+            ?? ProjectTokenAccumulator(name: project.name, path: project.path, tokens: 0, cost: 0)
+        entry.tokens += usage.totalTokens
+        entry.cost += pricing.cost(of: usage)
+        scan.totals[project.path] = entry
     }
 
     private func timestampIsInRange(
@@ -922,13 +965,22 @@ class StatsCacheService: ObservableObject {
         return date >= startDate && date <= endDate
     }
 
-    private func tokenCount(from lineData: Data) -> Int? {
-        let total =
-            extractJSONIntValue(Self.inputTokensData, from: lineData)
-            + extractJSONIntValue(Self.outputTokensData, from: lineData)
-            + extractJSONIntValue(Self.cacheCreationTokensData, from: lineData)
-            + extractJSONIntValue(Self.cacheReadTokensData, from: lineData)
-        return total > 0 ? total : nil
+    /// The token counts of a `usage` object. The first occurrence of each field
+    /// is the response's own total, ahead of the per-iteration breakdown.
+    private func tokenUsage(from usageData: Data) -> TranscriptTokenUsage {
+        let cacheWrites = extractJSONIntValue(Self.cacheCreationTokensData, from: usageData)
+        // `cache_creation` splits writes by lifetime, and a 1-hour write costs
+        // more than a 5-minute one. Without the split, writes are taken to be
+        // 5-minute ones, the API's default.
+        let cacheWrites1h = min(extractJSONIntValue(Self.cacheWrite1hTokensData, from: usageData), cacheWrites)
+        return TranscriptTokenUsage(
+            inputTokens: extractJSONIntValue(Self.inputTokensData, from: usageData),
+            cacheWrite5mTokens: cacheWrites - cacheWrites1h,
+            cacheWrite1hTokens: cacheWrites1h,
+            cacheReadTokens: extractJSONIntValue(Self.cacheReadTokensData, from: usageData),
+            outputTokens: extractJSONIntValue(Self.outputTokensData, from: usageData),
+            isFast: extractJSONStringValue("speed", from: usageData) == "fast"
+        )
     }
 
     private func extractJSONIntValue(_ pattern: Data, from lineData: Data) -> Int {
@@ -988,10 +1040,11 @@ class StatsCacheService: ObservableObject {
             let root = projectRoot(for: entry.path)
             if var existing = folded[root] {
                 existing.tokens += entry.tokens
+                existing.cost += entry.cost
                 folded[root] = existing
             } else {
                 let name = root == entry.path ? entry.name : (displayName(root) ?? root)
-                folded[root] = ProjectTokenAccumulator(name: name, path: root, tokens: entry.tokens)
+                folded[root] = ProjectTokenAccumulator(name: name, path: root, tokens: entry.tokens, cost: entry.cost)
             }
         }
         return Array(folded.values)
