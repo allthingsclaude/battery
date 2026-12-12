@@ -710,5 +710,18 @@
                 sparkle:edSignature="0Le1P2t5sYV9+2i5P6qog+HDA4TrLt6luwAcklf0emLBiarBRNn7ZM6wLXeLgCZ81GdL9lim+//npIEgfsJcDw=="
             />
         </item>
+            <item>
+            <title>Version 0.9.5</title>
+            <pubDate>Sat, 12 Dec 2026 13:00:59 +0000</pubDate>
+            <sparkle:version>337</sparkle:version>
+            <sparkle:shortVersionString>0.9.5</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <enclosure
+                url="https://github.com/allthingsclaude/battery/releases/download/v0.9.5/Battery-0.9.5.dmg"
+                length="4087147"
+                type="application/octet-stream"
+                sparkle:edSignature="NNlBNa+iFlNyBsTFeSaDF8fPni3gpRGOkmDs39WFURip+TpvjtyZ9yapLJmXO2F0qtnU7WN7dqN3jPu41AxvBA=="
+            />
+        </item>
     </channel>
 </rss>
