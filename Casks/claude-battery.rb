@@ -1,6 +1,6 @@
 cask "claude-battery" do
   version "0.9.5"
-  sha256 "4a70e79a8673c4284db5c026302d21468225f7aca9560bafb874c6203ea1e1fb"
+  sha256 "0325f6468c7a6ee0f2531c9f4affb2080d3cb4a76a3f0b694de2e29c6f56a781"
 
   url "https://github.com/allthingsclaude/battery/releases/download/v0.9.5/Battery-0.9.5.dmg"
   name "Battery"
